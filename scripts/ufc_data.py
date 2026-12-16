@@ -54,6 +54,9 @@ VERIFIED_IDENTITIES = {
     ("034c04e480d87b8f", "jean silva"): "52ef95b5860fb28c",
     ("041f9b7dd3542fa6", "anthony romero"): "4419acb81e6f0ea4",
 }
+# The identity feed links Fortune's two bouts to a profile with Malpica's name
+# and date of birth. Preserve his fight history without inheriting that profile.
+PROFILE_CONFLICTS = {("bc7f4b2d4c2724a2", "tyrell fortune"): "name:tyrell fortune"}
 
 
 @dataclass(frozen=True)
@@ -61,6 +64,12 @@ class Fighter:
     name: str
     source_id: str | None
     birth: date | None
+
+
+PROFILE_OVERRIDES = {
+    # https://www.sherdog.com/fighter/Tyrell-Fortune-204623
+    "name:tyrell fortune": Fighter("Tyrell Fortune", None, date(1990, 7, 4)),
+}
 
 
 @dataclass(frozen=True)
@@ -117,6 +126,8 @@ def identity_links(directory):
     for row in rows(directory, IDENTITIES):
         names = tuple(name_key(row[f"player{i}"]) for i in (1, 2))
         ids = tuple(source_id(row[f"player{i}_url"]) for i in (1, 2))
+        ids = tuple(PROFILE_CONFLICTS.get((athlete_id, name), athlete_id)
+                    for athlete_id, name in zip(ids, names))
         if all(names) and all(ids) and len(set(names)) == len(set(ids)) == 2:
             links[source_id(row["event_url"]), names].add(ids)
             links[source_id(row["event_url"]), names[::-1]].add(ids[::-1])
@@ -181,6 +192,7 @@ def read_snapshot(directory: Path):
             birth = None
         matches[name_key(name)].add(Fighter(name, profile_id, birth))
     profiles = {profile.source_id: profile for values in matches.values() for profile in values}
+    profiles.update(PROFILE_OVERRIDES)
     links = identity_links(directory)
     known = defaultdict(set, {
         name: {profile.source_id for profile in values} for name, values in matches.items()
