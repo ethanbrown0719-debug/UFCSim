@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Compare two UFC fighters and explore matchup probabilities built from historical bout results.">
+    <title>UFC Matchup Simulator</title>
+    <link rel="stylesheet" href="./styles.css">
+    <script type="module" src="./app.mjs"></script>
+  </head>
+  <body>
+    <header class="masthead">
+      <div class="frame header-row">
+        <a href="./" class="wordmark">UFCSIM</a>
+        <span id="snapshot" class="snapshot"></span>
+      </div>
+    </header>
+    <main class="frame">
+      <h1>UFC Matchup Simulator</h1>
+      <form id="matchup">
+        <fieldset disabled id="matchup-fields">
+          <legend class="sr-only">Matchup</legend>
+          <div class="settings">
+            <label>Weight class
+              <select id="division" required></select>
+            </label>
+            <label>Scheduled rounds
+              <select id="rounds">
+                <option value="3">3 rounds</option>
+                <option value="5">5 rounds</option>
+              </select>
+            </label>
+          </div>
+          <div class="fighters">
+            <div class="fighter-slot">
+              <label>Fighter A <select id="first" required></select></label>
+              <p id="first-depth" class="depth"></p>
+            </div>
+            <span class="versus" aria-hidden="true">VS</span>
+            <div class="fighter-slot">
+              <label>Fighter B <select id="second" required></select></label>
+              <p id="second-depth" class="depth"></p>
+            </div>
+          </div>
+          <button type="submit">Predict matchup</button>
+        </fieldset>
+      </form>
+      <p id="status" role="status">Loading the matchup model…</p>
+      <section class="results" id="results" aria-labelledby="result-title" hidden>
+        <h2 id="result-title" tabindex="-1">Win probabilities</h2>
+        <div class="win-pair">
+          <div><p id="first-name"></p><strong id="first-prob"></strong></div>
+          <div><p id="second-name"></p><strong id="second-prob"></strong></div>
+        </div>
+        <div class="probability-track" aria-hidden="true"><div id="bar"></div></div>
+        <table>
+          <caption>Method probabilities</caption>
+          <thead><tr><th scope="col">Method</th><th id="first-column" scope="col"></th><th id="second-column" scope="col"></th></tr></thead>
+          <tbody id="methods"></tbody>
+        </table>
+        <table>
+          <caption>Finish by round</caption>
+          <thead><tr><th scope="col">Round</th><th id="first-round-column" scope="col"></th><th id="second-round-column" scope="col"></th></tr></thead>
+          <tbody id="finish-rounds"></tbody>
+        </table>
+        <p id="result-note" class="note"></p>
+      </section>
+      <details>
+        <summary>Model and roster coverage</summary>
+        <p id="coverage"></p>
+        <p id="holdout"></p>
+        <p>Roster entries reflect competitors in the historical snapshot who fought within the previous 24 months. Each fighter is listed in their latest identified UFC weight class.</p>
+        <p>Draws, disqualifications and no contests are outside the predicted outcomes. Historical scores come from booked fights and give an estimate of how the model may perform.</p>
+      </details>
+    </main>
+  </body>
+</html>
