@@ -48,6 +48,12 @@ DIVISIONS = (
 )
 CLASS_NAMES = sorted(DIVISIONS, key=lambda item: len(item[1]), reverse=True)
 FORMATS = {"3 Rnd (5-5-5)": 3, "5 Rnd (5-5-5-5-5)": 5}
+# Cards newer than the identity snapshot, verified against UFC athlete profiles.
+VERIFIED_IDENTITIES = {
+    ("c9ebf0a49e7c2d75", "bruno silva"): "294aa73dbf37d281",
+    ("034c04e480d87b8f", "jean silva"): "52ef95b5860fb28c",
+    ("041f9b7dd3542fa6", "anthony romero"): "4419acb81e6f0ea4",
+}
 
 
 @dataclass(frozen=True)
@@ -175,6 +181,13 @@ def read_snapshot(directory: Path):
         matches[name_key(name)].add(Fighter(name, profile_id, birth))
     profiles = {profile.source_id: profile for values in matches.values() for profile in values}
     links = identity_links(directory)
+    known = defaultdict(set, {
+        name: {profile.source_id for profile in values} for name, values in matches.items()
+    })
+    for (_, names), candidates in links.items():
+        if len(candidates) == 1:
+            for name, athlete_id in zip(names, next(iter(candidates))):
+                known[name].add(athlete_id)
     fighters = {}
 
     all_stats = defaultdict(dict)
@@ -222,12 +235,23 @@ def read_snapshot(directory: Path):
             continue
         if ids:
             fighter_keys = next(iter(ids))
-        elif any(len(matches[name]) > 1 for name in name_keys):
+        else:
+            fighter_keys = []
+            for name in name_keys:
+                verified = VERIFIED_IDENTITIES.get((bout_id, name))
+                if verified in known[name]:
+                    fighter_keys.append(verified)
+                elif len(known[name]) == 1:
+                    fighter_keys.append(next(iter(known[name])))
+                elif known[name]:
+                    report["unresolvedFighterSides"] += 1
+                    fighter_keys.append(f"unresolved:{bout_id}:{name}")
+                else:
+                    fighter_keys.append(f"name:{name}")
+            fighter_keys = tuple(fighter_keys)
+        if len(set(fighter_keys)) != 2:
             report["ambiguousBouts"] += 1
             continue
-        else:
-            fighter_keys = tuple(next(iter(matches[name])).source_id if matches[name]
-                                 else f"name:{name}" for name in name_keys)
         outcome = row["OUTCOME"].strip()
         if outcome == "NC/NC":
             report["noContests"] += 1
