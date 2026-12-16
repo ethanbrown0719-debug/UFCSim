@@ -67,7 +67,8 @@ def compare(data, artifact, market):
     quotes, rejected = read_market(market)
     bouts, fighters, _ = read_snapshot(data)
     examples, _ = timed_history(bouts, fighters)
-    coefficients = np.array(json.loads(artifact.read_text())["winner"])
+    payload = json.loads(artifact.read_text())
+    coefficients = {int(year): np.asarray(weights) for year, weights in payload["backtestWinners"].items()}
     labels, model, public = [], [], []
     day_errors = defaultdict(list)
     for bout, pair in examples:
@@ -88,7 +89,7 @@ def compare(data, artifact, market):
         if label != first_won:
             rejected["resultDisagreement"] += 1
             continue
-        estimate = float(expit(np.dot(advantages(*pair), coefficients)))
+        estimate = float(expit(np.dot(advantages(*pair), coefficients[bout.day.year])))
         labels.append(label)
         model.append(estimate)
         public.append(market_probability)

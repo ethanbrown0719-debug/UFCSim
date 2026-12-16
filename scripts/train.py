@@ -50,18 +50,27 @@ def winner_metrics(labels, probabilities):
     }
 
 
-def winner_model(train, calibration):
-    x = winner_inputs(train)
-    y = np.array([fight.winner == 0 for fight, _ in train], dtype=int)
+def fit_winner_weights(examples):
+    x = winner_inputs(examples)
+    y = np.array([fight.winner == 0 for fight, _ in examples], dtype=int)
     scale = StandardScaler(with_mean=False).fit(np.vstack((x, -x)))
     regression = LogisticRegression(C=.12, fit_intercept=False, max_iter=1500)
     regression.fit(scale.transform(np.vstack((x, -x))), np.concatenate((y, 1 - y)))
-    coefficients = regression.coef_[0] / scale.scale_
-    scores = winner_inputs(calibration) @ coefficients
+    return regression.coef_[0] / scale.scale_
+
+
+def winner_model(train, calibration):
+    scores = winner_inputs(calibration) @ fit_winner_weights(train)
     expected = np.array([fight.winner == 0 for fight, _ in calibration], dtype=int)
     scalar = minimize_scalar(lambda factor: log_loss(expected, expit(scores * factor)),
                              bounds=(0.25, 2), method="bounded").x
-    return coefficients * scalar
+    return fit_winner_weights(train + calibration) * scalar
+
+
+def annual_coefficients(examples, year):
+    prior = [(bout, pair) for bout, pair in examples if bout.day.year < year - 1]
+    calibration = [(bout, pair) for bout, pair in examples if bout.day.year == year - 1]
+    return winner_model(prior, calibration)
 
 
 def conditional_baseline(train, labels):
@@ -124,15 +133,20 @@ def train_snapshot(directory, output):
     train = [(bout, pair) for bout, pair in decisive if bout.day < TRAIN_END]
     calibration = [(bout, pair) for bout, pair in decisive if TRAIN_END <= bout.day < TEST_START]
     test = [(bout, pair) for bout, pair in decisive if bout.day >= TEST_START]
-    coefficients = winner_model(train, calibration)
+    backtest_winners = {year: annual_coefficients(decisive, year)
+                        for year in sorted({bout.day.year for bout, _ in test})}
+    cutoff = bouts[-1].day
+    coefficients = annual_coefficients(decisive, cutoff.year + 1)
     labels = np.array([bout.winner == 0 for bout, _ in test], dtype=int)
     test_inputs = winner_inputs(test)
-    predictions = expit(test_inputs @ coefficients)
+    predictions = expit(np.array([np.dot(inputs, backtest_winners[bout.day.year])
+                                  for inputs, (bout, _) in zip(test_inputs, test)]))
     elo = 1 / (1 + 10 ** (-test_inputs[:, 0] / 4))
     metrics = {
         "trainingBouts": len(train), "calibrationBouts": len(calibration),
         "testBouts": len(test), "testFrom": test[0][0].day.isoformat(),
         "testThrough": test[-1][0].day.isoformat(),
+        "winnerProcedure": "annual_refit",
         "winner": winner_metrics(labels, predictions),
         "elo": winner_metrics(labels, elo),
         "coinFlip": {"logLoss": float(np.log(2)), "brier": .25},
@@ -152,7 +166,6 @@ def train_snapshot(directory, output):
 
     # Latest available snapshot defines the display roster. Historical scores above
     # were produced before updating either fighter with the scored bout.
-    cutoff = bouts[-1].day
     snapshot = date.fromordinal(cutoff.toordinal() + 1)
     roster = []
     for key, state in sorted(states.items(), key=lambda item: item[1].display_name.casefold()):
@@ -165,16 +178,18 @@ def train_snapshot(directory, output):
             "division": state.division,
             "bouts": state.fights,
             "lastFight": state.last.isoformat(),
+            "knownAge": athlete.birth is not None and 18 <= (snapshot - athlete.birth).days / 365.2425 <= 60,
             "features": [round(value, 6) for value in state.vector(snapshot, state.division, athlete)],
         })
     payload = {
-        "version": 1,
+        "version": 2,
         "asOf": cutoff.isoformat(),
         "sourceCommit": SOURCE_COMMIT,
         "coverage": coverage,
         "divisions": [{"id": key, "name": name, "limit": limit} for key, name, limit in DIVISIONS],
         "interactions": INTERACTIONS,
         "winner": coefficients.tolist(),
+        "backtestWinners": {str(year): weights.tolist() for year, weights in backtest_winners.items()},
         "method": method,
         "roster": roster,
         "backtest": metrics,

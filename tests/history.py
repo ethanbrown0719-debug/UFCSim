@@ -10,16 +10,13 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from features import advantages, timed_history
-from train import LABELS, TEST_START, TRAIN_END, winner_model
+from train import LABELS, annual_coefficients
 from ufc_data import VERIFIED_IDENTITIES, read_snapshot
 
 
-def model_coefficients(examples):
+def model_coefficients(examples, year):
     eligible = [(bout, pair) for bout, pair in examples if bout.division and bout.method in LABELS]
-    return winner_model(
-        [(bout, pair) for bout, pair in eligible if bout.day < TRAIN_END],
-        [(bout, pair) for bout, pair in eligible if TRAIN_END <= bout.day < TEST_START],
-    )
+    return annual_coefficients(eligible, year)
 
 
 def main():
@@ -50,7 +47,10 @@ def main():
             assert pair == altered_pair, "Same-date results leaked into features"
         if bout.day <= cutoff:
             assert bout.id == altered.id
-    np.testing.assert_array_equal(model_coefficients(original), model_coefficients(changed_examples))
+    np.testing.assert_array_equal(model_coefficients(original, 2025), model_coefficients(changed_examples, 2025))
+    changed_later = [replace(bout, stats=None) if bout.day.year >= 2026 else bout for bout in bouts]
+    later_examples, _ = timed_history(changed_later, fighters)
+    np.testing.assert_array_equal(model_coefficients(original, 2026), model_coefficients(later_examples, 2026))
     first, second = original[-1][1]
     np.testing.assert_array_equal(advantages(first, second), -np.asarray(advantages(second, first)))
     print("Passed pinned identity, classless history, corner swap and time-leakage regression checks.")
