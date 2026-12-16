@@ -17,6 +17,7 @@ def elo_probability(difference: float) -> float:
 class History:
     last: date | None = None
     division: str | None = None
+    display_name: str | None = None
     fights: int = 0
     division_fights: dict = field(default_factory=lambda: defaultdict(int))
     elo: float = 1500
@@ -116,6 +117,7 @@ def timed_history(bouts: list[Bout], fighters: dict[str, Fighter]):
             name = bout.names[side]
             state = states[name]
             state.last = bout.day
+            state.display_name = bout.source_names[side].strip()
             if bout.division and len(seen_by_date[name]) == 1:
                 state.division = bout.division
             state.fights += 1
