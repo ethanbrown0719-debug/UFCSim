@@ -30,6 +30,10 @@ def main():
     by_id = {bout.id: bout for bout in bouts}
     for (bout_id, _), identity in VERIFIED_IDENTITIES.items():
         assert identity in by_id[bout_id].names
+    fortune = "name:tyrell fortune"
+    assert fortune in by_id["08d4e3864c44f8a5"].names
+    assert fortune in by_id["5ffb251c6ea48b65"].names
+    assert fighters[fortune].birth == date(1990, 7, 4)
 
     cutoff = date(2025, 1, 11)
     original, _ = timed_history(bouts, fighters)
