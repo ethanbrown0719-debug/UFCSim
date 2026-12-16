@@ -6,18 +6,32 @@ import unicodedata
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime
+from hashlib import sha256
 from pathlib import Path
 from urllib.request import urlopen
 
 
 SOURCE_COMMIT = "32a944381ee622963a979cc40fa6a9c12d401f4e"
 SOURCE = f"https://raw.githubusercontent.com/Greco1899/scrape_ufc_stats/{SOURCE_COMMIT}"
+IDENTITY_COMMIT = "ddb426b4d34a048a1d452aa775e46fe82fea8720"
+IDENTITY_URL = (
+    "https://raw.githubusercontent.com/DanMcInerney/mma-ai/"
+    f"{IDENTITY_COMMIT}/data/raw/ufcstats/competitions.csv"
+)
+IDENTITIES = "competitions.csv"
 FILES = (
     "ufc_event_details.csv",
     "ufc_fight_results.csv",
     "ufc_fight_stats.csv",
     "ufc_fighter_tott.csv",
 )
+CHECKSUMS = {
+    FILES[0]: "26f83e0199b52aaa3c3b2ee2fc48b001c03518d5bbed4cb8b8bb3f59755f5b5e",
+    FILES[1]: "c6c09dc847d34088dfad8d764be534463b1cd25bfacdf1a7841b40a7613befba",
+    FILES[2]: "78f88dd2fb475884c442d0135ad3d05e4d570caa47c3c2b3ba0205e00c9c7073",
+    FILES[3]: "d8d0a75556a86a18b236916fc67bb581385f7c72361ac3e83ade6a121c362fdc",
+    IDENTITIES: "22543d9b6863221073f32e900138e7c6f4f10716fe8bb86f4fd026af5040b1e0",
+}
 DIVISIONS = (
     ("men-flyweight", "Flyweight", 125),
     ("men-bantamweight", "Bantamweight", 135),
@@ -47,7 +61,7 @@ class Fighter:
 class Bout:
     day: date
     id: str
-    division: str
+    division: str | None
     names: tuple[str, str]
     scheduled: int
     end_round: int
@@ -59,14 +73,17 @@ class Bout:
 
 def fetch(directory: Path) -> None:
     directory.mkdir(parents=True, exist_ok=True)
-    for filename in FILES:
+    for filename, expected in CHECKSUMS.items():
         path = directory / filename
         if path.exists():
+            if sha256(path.read_bytes()).hexdigest() != expected:
+                raise ValueError(f"Cached {filename} does not match the pinned snapshot")
             continue
-        with urlopen(f"{SOURCE}/{filename}", timeout=30) as response:
+        url = IDENTITY_URL if filename == IDENTITIES else f"{SOURCE}/{filename}"
+        with urlopen(url, timeout=30) as response:
             content = response.read()
-        if not content.startswith(b"EVENT," if filename != FILES[-1] else b"FIGHTER,"):
-            raise ValueError(f"Unexpected CSV header in {filename}")
+        if sha256(content).hexdigest() != expected:
+            raise ValueError(f"Checksum mismatch in {filename}")
         temporary = path.with_suffix(".tmp")
         temporary.write_bytes(content)
         temporary.replace(path)
@@ -80,6 +97,23 @@ def rows(directory: Path, filename: str):
 def name_key(name: str) -> str:
     text = unicodedata.normalize("NFKD", name.casefold())
     return " ".join("".join(c for c in text if not unicodedata.combining(c)).split())
+
+
+def source_id(url: str) -> str:
+    return url.strip().rstrip("/").rsplit("/", 1)[-1]
+
+
+def identity_links(directory):
+    links = defaultdict(set)
+    if not (directory / IDENTITIES).exists():
+        return links
+    for row in rows(directory, IDENTITIES):
+        names = tuple(name_key(row[f"player{i}"]) for i in (1, 2))
+        ids = tuple(source_id(row[f"player{i}_url"]) for i in (1, 2))
+        if all(names) and all(ids) and len(set(names)) == len(set(ids)) == 2:
+            links[source_id(row["event_url"]), names].add(ids)
+            links[source_id(row["event_url"]), names[::-1]].add(ids[::-1])
+    return links
 
 
 def division_id(label: str) -> str | None:
@@ -128,19 +162,20 @@ def read_snapshot(directory: Path):
         event = row["EVENT"].strip()
         if event in events:
             raise ValueError(f"Ambiguous event name {row['EVENT']}")
-        events[event] = day
+        events[event] = (day, source_id(row["URL"]))
 
     matches = defaultdict(set)
     for row in rows(directory, FILES[3]):
         name = row["FIGHTER"].strip()
-        source_id = row["URL"].rstrip("/").rsplit("/", 1)[-1]
+        profile_id = source_id(row["URL"])
         try:
             birth = datetime.strptime(row["DOB"].strip(), "%b %d, %Y").date()
         except ValueError:
             birth = None
-        matches[name_key(name)].add(Fighter(name, source_id, birth))
-    fighters = {key: next(iter(values)) for key, values in matches.items() if len(values) == 1}
-    ambiguous = set(matches) - set(fighters)
+        matches[name_key(name)].add(Fighter(name, profile_id, birth))
+    profiles = {profile.source_id: profile for values in matches.values() for profile in values}
+    links = identity_links(directory)
+    fighters = {}
 
     all_stats = defaultdict(dict)
     ambiguous_stats = set()
@@ -156,30 +191,43 @@ def read_snapshot(directory: Path):
             ambiguous_stats.add(bout_key)
         all_stats[bout_key][round_key] = value
 
-    results = list(rows(directory, FILES[1]))
+    source_results = defaultdict(list)
+    for row in rows(directory, FILES[1]):
+        report["sourceBouts"] += 1
+        source_results[source_id(row["URL"])].append(row)
+    results = []
+    for fight_id, candidates in source_results.items():
+        dated = [row for row in candidates if row["EVENT"].strip() in events]
+        if not fight_id or len(dated) != 1:
+            report["unresolvedEventRows"] += len(candidates)
+            continue
+        report["duplicateURLRows"] += len(candidates) - 1
+        results.append(dated[0])
     bout_keys = Counter((row["EVENT"].strip(), row["BOUT"].strip()) for row in results)
-    ids = Counter(row["URL"].rstrip("/").rsplit("/", 1)[-1] for row in results)
     bouts = []
     for row in results:
-        report["sourceBouts"] += 1
         key = (row["EVENT"].strip(), row["BOUT"].strip())
-        bout_id = row["URL"].rstrip("/").rsplit("/", 1)[-1]
+        bout_id = source_id(row["URL"])
+        day, event_id = events[key[0]]
         division = division_id(row["WEIGHTCLASS"].strip())
         scheduled = FORMATS.get(row["TIME FORMAT"].strip())
-        if not division or not scheduled or key[0] not in events:
+        if not scheduled:
             report["outsideModelFormat"] += 1
             continue
         names = tuple(key[1].split(" vs. "))
-        fighter_keys = tuple(map(name_key, names))
-        if (
-            len(fighter_keys) != 2
-            or len(set(fighter_keys)) != 2
-            or ambiguous.intersection(fighter_keys)
-            or bout_keys[key] != 1
-            or ids[bout_id] != 1
-        ):
+        name_keys = tuple(map(name_key, names))
+        ids = links.get((event_id, name_keys), set())
+        if len(name_keys) != 2 or len(set(name_keys)) != 2 or bout_keys[key] != 1 or len(ids) > 1:
             report["ambiguousBouts"] += 1
             continue
+        if ids:
+            fighter_keys = next(iter(ids))
+        elif any(len(matches[name]) > 1 for name in name_keys):
+            report["ambiguousBouts"] += 1
+            continue
+        else:
+            fighter_keys = tuple(next(iter(matches[name])).source_id if matches[name]
+                                 else f"name:{name}" for name in name_keys)
         outcome = row["OUTCOME"].strip()
         if outcome == "NC/NC":
             report["noContests"] += 1
@@ -205,13 +253,16 @@ def read_snapshot(directory: Path):
             continue
         seconds = (end_round - 1) * 300 + end_clock
         stats = None if key in ambiguous_stats else aggregate_stats(
-            all_stats.get(key, {}), fighter_keys, end_round
+            all_stats.get(key, {}), name_keys, end_round
         )
         if stats is None:
             report["missingStats"] += 1
-        bouts.append(Bout(events[key[0]], bout_id, division, fighter_keys, scheduled,
+        if division is None:
+            report["classlessHistoryBouts"] += 1
+        bouts.append(Bout(day, bout_id, division, fighter_keys, scheduled,
                           end_round, seconds, winner, method, stats))
         for name, fighter_key in zip(names, fighter_keys):
-            fighters.setdefault(fighter_key, Fighter(name.strip(), None, None))
+            profile = profiles.get(fighter_key, Fighter(name.strip(), None, None))
+            fighters.setdefault(fighter_key, profile)
     report["modeledBouts"] = len(bouts)
     return sorted(bouts, key=lambda fight: (fight.day, fight.id)), fighters, dict(report)
