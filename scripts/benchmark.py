@@ -14,7 +14,7 @@ from scipy.special import expit
 
 from features import advantages, timed_history
 from train import LABELS, TEST_START, winner_metrics
-from ufc_data import name_key, read_snapshot
+from ufc_data import IDENTITIES, name_key, read_snapshot
 
 
 SOURCE = "shortlikeafox/ultimate_ufc_dataset"
@@ -62,6 +62,8 @@ def paired_interval(day_errors):
 
 
 def compare(data, artifact, market):
+    if not (data / IDENTITIES).is_file():
+        raise FileNotFoundError(f"Missing {IDENTITIES}: run training with --fetch before benchmarking")
     quotes, rejected = read_market(market)
     bouts, fighters, _ = read_snapshot(data)
     examples, _ = timed_history(bouts, fighters)
