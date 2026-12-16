@@ -75,6 +75,7 @@ class Bout:
     winner: int | None
     method: str
     stats: tuple[tuple[int, ...], tuple[int, ...]] | None
+    source_names: tuple[str, str]
 
 
 def fetch(directory: Path) -> None:
@@ -284,7 +285,7 @@ def read_snapshot(directory: Path):
         if division is None:
             report["classlessHistoryBouts"] += 1
         bouts.append(Bout(day, bout_id, division, fighter_keys, scheduled,
-                          end_round, seconds, winner, method, stats))
+                          end_round, seconds, winner, method, stats, names))
         for name, fighter_key in zip(names, fighter_keys):
             profile = profiles.get(fighter_key, Fighter(name.strip(), None, None))
             fighters.setdefault(fighter_key, profile)
