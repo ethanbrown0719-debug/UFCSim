@@ -14,7 +14,7 @@ from sklearn.metrics import log_loss, roc_auc_score
 from sklearn.preprocessing import StandardScaler
 
 from features import INTERACTIONS, advantages, timed_history
-from ufc_data import DIVISIONS, SOURCE_COMMIT, fetch, read_snapshot
+from ufc_data import DIVISIONS, IDENTITIES, SOURCE_COMMIT, fetch, read_snapshot
 
 
 TRAIN_END = date(2024, 1, 1)
@@ -116,6 +116,8 @@ def method_model(train, calibration, rounds):
 
 
 def train_snapshot(directory, output):
+    if not (directory / IDENTITIES).is_file():
+        raise FileNotFoundError(f"Missing {IDENTITIES}: run training with --fetch or supply the identity snapshot")
     bouts, fighters, coverage = read_snapshot(directory)
     examples, states = timed_history(bouts, fighters)
     decisive = [(bout, pair) for bout, pair in examples if bout.division and bout.method in LABELS]
