@@ -155,13 +155,13 @@ def train_snapshot(directory, output):
     cutoff = bouts[-1].day
     snapshot = date.fromordinal(cutoff.toordinal() + 1)
     roster = []
-    for key, state in sorted(states.items(), key=lambda item: fighters[item[0]].name):
+    for key, state in sorted(states.items(), key=lambda item: item[1].display_name.casefold()):
         if key.startswith("unresolved:") or state.division is None or (cutoff - state.last).days > 730:
             continue
         athlete = fighters[key]
         roster.append({
             "id": athlete.source_id or key,
-            "name": athlete.name,
+            "name": state.display_name,
             "division": state.division,
             "bouts": state.fights,
             "lastFight": state.last.isoformat(),
