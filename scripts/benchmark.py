@@ -12,6 +12,7 @@ from urllib.request import urlopen
 import numpy as np
 from scipy.special import expit
 
+from evaluation import binary_losses, paired_interval
 from features import advantages, timed_history
 from train import LABELS, TEST_START, winner_metrics
 from ufc_data import IDENTITIES, name_key, read_snapshot, snapshot_hashes
@@ -49,18 +50,6 @@ def read_market(path):
     return {key: values[0] for key, values in quotes.items() if len(values) == 1}, rejected
 
 
-def loss(label, probability):
-    return -np.log(probability if label else 1 - probability)
-
-
-def paired_interval(day_errors):
-    """Resample complete dates to preserve correlation within each event date."""
-    groups = np.array([(sum(values), len(values)) for values in day_errors.values()])
-    rng = np.random.default_rng(20261216)
-    sample = groups[rng.integers(0, len(groups), size=(5000, len(groups)))].sum(axis=1)
-    return np.quantile(sample[:, 0] / sample[:, 1], [0.025, 0.975]).tolist()
-
-
 def compare(data, artifact, market):
     if not (data / IDENTITIES).is_file():
         raise FileNotFoundError(f"Missing {IDENTITIES}: run training with --fetch before benchmarking")
@@ -72,7 +61,7 @@ def compare(data, artifact, market):
     examples, _ = timed_history(bouts, fighters)
     coefficients = {int(year): np.asarray(weights) for year, weights in payload["backtestWinners"].items()}
     labels, model, public = [], [], []
-    day_errors = defaultdict(list)
+    dates = []
     for bout, pair in examples:
         if bout.day < TEST_START:
             continue
@@ -95,7 +84,7 @@ def compare(data, artifact, market):
         labels.append(label)
         model.append(estimate)
         public.append(market_probability)
-        day_errors[bout.day].append(loss(label, estimate) - loss(label, market_probability))
+        dates.append(bout.day)
     if not labels:
         raise ValueError("No compatible matched market observations")
     return {
@@ -105,11 +94,13 @@ def compare(data, artifact, market):
         "matchedBouts": len(labels),
         "unmatchedQuoteKeys": len(quotes),
         "excludedQuoteRows": dict(rejected),
-        "from": min(day_errors).isoformat(),
-        "through": max(day_errors).isoformat(),
+        "from": min(dates).isoformat(),
+        "through": max(dates).isoformat(),
         "model": winner_metrics(np.asarray(labels), np.asarray(model)),
         "market": winner_metrics(np.asarray(labels), np.asarray(public)),
-        "modelMinusMarketLogLoss95PercentCI": paired_interval(day_errors),
+        "modelMinusMarketLogLoss95PercentCI": paired_interval(
+            dates, binary_losses(labels, np.asarray(model)) - binary_losses(labels, np.asarray(public))
+        ),
     }
 
 
