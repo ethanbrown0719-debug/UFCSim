@@ -56,7 +56,11 @@ VERIFIED_IDENTITIES = {
 }
 # The identity feed links Fortune's two bouts to a profile with Malpica's name
 # and date of birth. Preserve his fight history without inheriting that profile.
-PROFILE_CONFLICTS = {("bc7f4b2d4c2724a2", "tyrell fortune"): "name:tyrell fortune"}
+PROFILE_CONFLICTS = {
+    ("bc7f4b2d4c2724a2", "tyrell fortune"): "name:tyrell fortune",
+    # https://www.ufc.com/athlete/jose-montanha-da-silva
+    ("1f8cd7634e8286ff", "jose montanha"): "4e30f2761b6bd3b5",
+}
 
 
 @dataclass(frozen=True)
@@ -108,6 +112,11 @@ def fetch(directory: Path) -> None:
 def rows(directory: Path, filename: str):
     with (directory / filename).open(encoding="utf-8-sig", newline="") as source:
         yield from csv.DictReader(source)
+
+
+def snapshot_hashes(directory: Path) -> dict[str, str]:
+    return {filename: sha256((directory / filename).read_bytes()).hexdigest()
+            for filename in (*FILES, IDENTITIES)}
 
 
 def name_key(name: str) -> str:
