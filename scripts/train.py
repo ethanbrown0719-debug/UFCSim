@@ -3,7 +3,7 @@
 import argparse
 import json
 from collections import Counter
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -14,7 +14,7 @@ from sklearn.metrics import log_loss, roc_auc_score
 from sklearn.preprocessing import StandardScaler
 
 from features import INTERACTIONS, advantages, timed_history
-from ufc_data import DIVISIONS, IDENTITIES, SOURCE_COMMIT, fetch, read_snapshot
+from ufc_data import DIVISIONS, IDENTITIES, SOURCE_COMMIT, fetch, read_snapshot, snapshot_hashes
 
 
 TRAIN_END = date(2024, 1, 1)
@@ -38,7 +38,10 @@ def method_inputs(bout, pair, side):
 
 
 def accuracy(labels, probabilities):
-    return float(np.mean(np.asarray(labels) == (np.asarray(probabilities) >= .5)))
+    probabilities = np.asarray(probabilities)
+    correct = (np.asarray(labels) == (probabilities > .5)).astype(float)
+    correct[probabilities == .5] = .5
+    return float(correct.mean())
 
 
 def winner_metrics(labels, probabilities):
@@ -50,27 +53,37 @@ def winner_metrics(labels, probabilities):
     }
 
 
-def fit_winner_weights(examples):
+def fit_winner_weights(examples, end, regularization, decay_days):
     x = winner_inputs(examples)
     y = np.array([fight.winner == 0 for fight, _ in examples], dtype=int)
-    scale = StandardScaler(with_mean=False).fit(np.vstack((x, -x)))
-    regression = LogisticRegression(C=.12, fit_intercept=False, max_iter=1500)
-    regression.fit(scale.transform(np.vstack((x, -x))), np.concatenate((y, 1 - y)))
+    weight = np.ones(len(examples)) if decay_days is None else np.exp(
+        -np.array([(end - bout.day).days for bout, _ in examples]) / decay_days
+    )
+    weight = np.tile(weight, 2)
+    mirrored = np.vstack((x, -x))
+    scale = StandardScaler(with_mean=False).fit(mirrored, sample_weight=weight)
+    regression = LogisticRegression(C=regularization, fit_intercept=False, max_iter=1500)
+    regression.fit(scale.transform(mirrored), np.concatenate((y, 1 - y)), sample_weight=weight)
     return regression.coef_[0] / scale.scale_
 
 
-def winner_model(train, calibration):
-    scores = winner_inputs(calibration) @ fit_winner_weights(train)
+def winner_model(train, calibration, end, regularization, decay_days):
+    scores = winner_inputs(calibration) @ fit_winner_weights(train, end, regularization, decay_days)
     expected = np.array([fight.winner == 0 for fight, _ in calibration], dtype=int)
     scalar = minimize_scalar(lambda factor: log_loss(expected, expit(scores * factor)),
                              bounds=(0.25, 2), method="bounded").x
-    return fit_winner_weights(train + calibration) * scalar
+    return fit_winner_weights(train + calibration, end, regularization, decay_days) * scalar
+
+
+def refit_coefficients(examples, end, *, regularization=.01, decay_days=2500):
+    start = end - timedelta(days=365)
+    prior = [(bout, pair) for bout, pair in examples if bout.day < start]
+    calibration = [(bout, pair) for bout, pair in examples if start <= bout.day < end]
+    return winner_model(prior, calibration, end, regularization, decay_days)
 
 
 def annual_coefficients(examples, year):
-    prior = [(bout, pair) for bout, pair in examples if bout.day.year < year - 1]
-    calibration = [(bout, pair) for bout, pair in examples if bout.day.year == year - 1]
-    return winner_model(prior, calibration)
+    return refit_coefficients(examples, date(year, 1, 1))
 
 
 def conditional_baseline(train, labels):
@@ -93,35 +106,50 @@ def method_probabilities(model, examples):
     inputs = np.array([method_inputs(bout, pair, bout.winner) for bout, pair in examples])
     scores = inputs @ np.asarray(model["weights"]).T + model["offsets"]
     weight = np.exp(scores - scores.max(axis=1, keepdims=True))
-    return weight / weight.sum(axis=1, keepdims=True)
+    fitted = weight / weight.sum(axis=1, keepdims=True)
+    if model["type"] == "blend":
+        priors = np.array([model["division"][bout.division] for bout, _ in examples])
+        return model["share"] * fitted + (1 - model["share"]) * priors
+    return fitted
 
 
-def conditional_loss(predictor, examples):
+def conditional_losses(predictor, examples):
     prob = method_probabilities(predictor, examples)
     indices = {label: i for i, label in enumerate(predictor["labels"])}
     actual = [indices[outcome(bout)] for bout, _ in examples]
-    return float(-np.log(prob[np.arange(len(examples)), actual]).mean())
+    return -np.log(prob[np.arange(len(examples)), actual])
 
 
-def method_model(train, calibration, rounds):
+def method_model(train, rounds, *, regularization=.003, share=.75):
     training = [(bout, pair) for bout, pair in train if bout.scheduled == rounds]
-    validation = [(bout, pair) for bout, pair in calibration if bout.scheduled == rounds]
     labels = np.unique([outcome(bout) for bout, _ in training]).tolist()
     baseline = {"type": "division", "labels": labels, "division": conditional_baseline(training, labels)}
-    if {outcome(bout) for bout, _ in validation} - set(labels):
-        raise ValueError(f"Calibration data includes unknown {rounds}-round classes")
     inputs = np.array([method_inputs(bout, pair, bout.winner) for bout, pair in training])
     scale = StandardScaler().fit(inputs)
-    classifier = LogisticRegression(C=.035, max_iter=1500)
+    classifier = LogisticRegression(C=regularization, max_iter=1500)
     classifier.fit(scale.transform(inputs), [outcome(bout) for bout, _ in training])
     weights = classifier.coef_ / scale.scale_
     offsets = classifier.intercept_ - weights @ scale.mean_
-    fitted = {"type": "fitted", "labels": labels, "weights": weights.tolist(),
-              "offsets": offsets.tolist()}
-    calibration_loss = conditional_loss(fitted, validation)
-    baseline_loss = conditional_loss(baseline, validation)
-    selected = fitted if calibration_loss < baseline_loss else baseline
-    return selected, baseline, {"fitted": calibration_loss, "division": baseline_loss}
+    fitted = {"type": "blend" if share < 1 else "fitted", "labels": labels,
+              "weights": weights.tolist(), "offsets": offsets.tolist()}
+    if share < 1:
+        fitted.update(share=share, division=baseline["division"])
+    return fitted, baseline
+
+
+def score_methods(examples, training, calibration, test, years, rounds):
+    legacy_fit, legacy_base = method_model(training, rounds, regularization=.035, share=1)
+    validation = [(bout, pair) for bout, pair in calibration if bout.scheduled == rounds]
+    legacy = min((legacy_fit, legacy_base), key=lambda model: conditional_losses(model, validation).mean())
+    scores = []
+    for year in years:
+        previous = [(bout, pair) for bout, pair in examples if bout.day.year < year]
+        period = [(bout, pair) for bout, pair in test if bout.day.year == year and bout.scheduled == rounds]
+        if period:
+            model, prior = method_model(previous, rounds)
+            scores.append((period, conditional_losses(model, period), conditional_losses(prior, period),
+                           conditional_losses(legacy, period)))
+    return scores
 
 
 def train_snapshot(directory, output):
@@ -136,37 +164,54 @@ def train_snapshot(directory, output):
     backtest_winners = {year: annual_coefficients(decisive, year)
                         for year in sorted({bout.day.year for bout, _ in test})}
     cutoff = bouts[-1].day
-    coefficients = annual_coefficients(decisive, cutoff.year + 1)
+    snapshot = cutoff + timedelta(days=1)
+    coefficients = refit_coefficients(decisive, snapshot)
     labels = np.array([bout.winner == 0 for bout, _ in test], dtype=int)
     test_inputs = winner_inputs(test)
     predictions = expit(np.array([np.dot(inputs, backtest_winners[bout.day.year])
                                   for inputs, (bout, _) in zip(test_inputs, test)]))
+    prior_winners = {
+        year: refit_coefficients(
+            decisive, date(year, 1, 1), regularization=.12, decay_days=None
+        ) for year in backtest_winners
+    }
+    prior_predictions = expit([np.dot(inputs, prior_winners[bout.day.year])
+                               for inputs, (bout, _) in zip(test_inputs, test)])
     elo = 1 / (1 + 10 ** (-test_inputs[:, 0] / 4))
     metrics = {
-        "trainingBouts": len(train), "calibrationBouts": len(calibration),
         "testBouts": len(test), "testFrom": test[0][0].day.isoformat(),
         "testThrough": test[-1][0].day.isoformat(),
         "winnerProcedure": "annual_refit",
         "winner": winner_metrics(labels, predictions),
+        "previousWinnerFit": winner_metrics(labels, prior_predictions),
         "elo": winner_metrics(labels, elo),
         "coinFlip": {"logLoss": float(np.log(2)), "brier": .25},
         "methodRound": {},
     }
+    joint_losses = []
+    legacy_joint_losses = []
     method = {}
     for rounds in (3, 5):
-        selected, baseline, validation = method_model(train, calibration, rounds)
-        test_period = [(bout, pair) for bout, pair in test if bout.scheduled == rounds]
+        scores = score_methods(decisive, train, calibration, test, backtest_winners, rounds)
+        selected = np.concatenate([score[1] for score in scores])
+        division = np.concatenate([score[2] for score in scores])
+        legacy = np.concatenate([score[3] for score in scores])
+        period = [row for score in scores for row in score[0]]
+        p = expit([np.dot(advantages(*pair), backtest_winners[bout.day.year]) for bout, pair in period])
+        winner_losses = -np.log(np.where([bout.winner == 0 for bout, _ in period], p, 1 - p))
+        joint_losses.extend(winner_losses + selected)
+        legacy_joint_losses.extend(winner_losses + legacy)
         metrics["methodRound"][str(rounds)] = {
-            "model": selected["type"], "testBouts": len(test_period),
-            "logLoss": conditional_loss(selected, test_period),
-            "divisionLogLoss": conditional_loss(baseline, test_period),
-            "calibrationLogLoss": validation,
+            "model": "blend", "testBouts": len(selected),
+            "logLoss": float(selected.mean()), "divisionLogLoss": float(division.mean()),
+            "previousLogLoss": float(legacy.mean()),
         }
-        method[str(rounds)] = selected
+        method[str(rounds)] = method_model(decisive, rounds)[0]
+    metrics["jointLogLoss"] = float(np.mean(joint_losses))
+    metrics["previousMethodJointLogLoss"] = float(np.mean(legacy_joint_losses))
 
     # Latest available snapshot defines the display roster. Historical scores above
     # were produced before updating either fighter with the scored bout.
-    snapshot = date.fromordinal(cutoff.toordinal() + 1)
     roster = []
     for key, state in sorted(states.items(), key=lambda item: item[1].display_name.casefold()):
         if key.startswith("unresolved:") or state.division is None or (cutoff - state.last).days > 730:
@@ -182,9 +227,10 @@ def train_snapshot(directory, output):
             "features": [round(value, 6) for value in state.vector(snapshot, state.division, athlete)],
         })
     payload = {
-        "version": 2,
+        "version": 3,
         "asOf": cutoff.isoformat(),
         "sourceCommit": SOURCE_COMMIT,
+        "sourceHashes": snapshot_hashes(directory),
         "coverage": coverage,
         "divisions": [{"id": key, "name": name, "limit": limit} for key, name, limit in DIVISIONS],
         "interactions": INTERACTIONS,
