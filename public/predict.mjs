@@ -22,7 +22,12 @@ function conditional(model, first, second, divisions, interactions) {
   const max = Math.max(...logits)
   const weights = logits.map(logit => Math.exp(logit - max))
   const sum = weights.reduce((total, weight) => total + weight, 0)
-  return weights.map(weight => weight / sum)
+  const fitted = weights.map(weight => weight / sum)
+  if (model.type !== "blend") return fitted
+  const prior = model.division[first.division]
+  return fitted.map((probability, index) => (
+    model.share * probability + (1 - model.share) * prior[index]
+  ))
 }
 
 export function predict(model, first, second, rounds) {
