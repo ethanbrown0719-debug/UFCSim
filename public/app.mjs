@@ -41,7 +41,7 @@ function initialize(model) {
   get("snapshot").textContent = `Data through ${day(model.asOf)}`
   get("coverage").textContent = `${model.roster.length.toLocaleString()} recent competitors. The historical snapshot has ${model.coverage.sourceBouts.toLocaleString()} recorded bouts.`
   const { winner, testBouts, testFrom, testThrough } = model.backtest
-  get("holdout").textContent = `Annual refits picked the winner in ${percent.format(winner.accuracy)} of ${testBouts.toLocaleString()} bouts from ${day(testFrom)} to ${day(testThrough)}. Log loss was ${winner.logLoss.toFixed(3)}. Current predictions use a fresh refit through ${day(model.asOf)}.`
+  get("holdout").textContent = `Historical replay picked the winner in ${percent.format(winner.accuracy)} of ${testBouts.toLocaleString()} bouts from ${day(testFrom)} to ${day(testThrough)}. It uses earlier bouts and fighter ID links dated before each test year, with ages omitted. Log loss was ${winner.logLoss.toFixed(3)}. Current predictions use a fresh refit through ${day(model.asOf)}.`
 
   function updateChoices() {
     fighters.forEach((select, side) => {

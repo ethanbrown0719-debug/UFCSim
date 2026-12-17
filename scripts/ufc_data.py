@@ -128,15 +128,18 @@ def source_id(url: str) -> str:
     return url.strip().rstrip("/").rsplit("/", 1)[-1]
 
 
-def identity_links(directory):
+def identity_links(directory, before=None):
     links = defaultdict(set)
     if not (directory / IDENTITIES).exists():
         return links
     for row in rows(directory, IDENTITIES):
+        if before is not None and datetime.strptime(row["event_date"], "%B %d, %Y").date() >= before:
+            continue
         names = tuple(name_key(row[f"player{i}"]) for i in (1, 2))
         ids = tuple(source_id(row[f"player{i}_url"]) for i in (1, 2))
-        ids = tuple(PROFILE_CONFLICTS.get((athlete_id, name), athlete_id)
-                    for athlete_id, name in zip(ids, names))
+        if before is None:
+            ids = tuple(PROFILE_CONFLICTS.get((athlete_id, name), athlete_id)
+                        for athlete_id, name in zip(ids, names))
         if all(names) and all(ids) and len(set(names)) == len(set(ids)) == 2:
             links[source_id(row["event_url"]), names].add(ids)
             links[source_id(row["event_url"]), names[::-1]].add(ids[::-1])
@@ -181,7 +184,8 @@ def aggregate_stats(rounds, keys, last_round):
     return tuple(tuple(map(sum, zip(*side))) for side in sides)
 
 
-def read_snapshot(directory: Path):
+def read_snapshot(directory: Path, *, historical_before: date | None = None):
+    """Use the dated bout crosswalk alone when loading a historical fold."""
     report = Counter()
     events = {}
     for row in rows(directory, FILES[0]):
@@ -192,7 +196,8 @@ def read_snapshot(directory: Path):
         events[event] = (day, source_id(row["URL"]))
 
     matches = defaultdict(set)
-    for row in rows(directory, FILES[3]):
+    profile_rows = rows(directory, FILES[3]) if historical_before is None else ()
+    for row in profile_rows:
         name = row["FIGHTER"].strip()
         profile_id = source_id(row["URL"])
         try:
@@ -201,8 +206,9 @@ def read_snapshot(directory: Path):
             birth = None
         matches[name_key(name)].add(Fighter(name, profile_id, birth))
     profiles = {profile.source_id: profile for values in matches.values() for profile in values}
-    profiles.update(PROFILE_OVERRIDES)
-    links = identity_links(directory)
+    if historical_before is None:
+        profiles.update(PROFILE_OVERRIDES)
+    links = identity_links(directory, historical_before)
     known = defaultdict(set, {
         name: {profile.source_id for profile in values} for name, values in matches.items()
     })
@@ -260,7 +266,7 @@ def read_snapshot(directory: Path):
         else:
             fighter_keys = []
             for name in name_keys:
-                verified = VERIFIED_IDENTITIES.get((bout_id, name))
+                verified = VERIFIED_IDENTITIES.get((bout_id, name)) if historical_before is None else None
                 if verified in known[name]:
                     fighter_keys.append(verified)
                 elif len(known[name]) == 1:

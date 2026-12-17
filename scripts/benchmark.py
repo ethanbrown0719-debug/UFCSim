@@ -13,9 +13,9 @@ import numpy as np
 from scipy.special import expit
 
 from evaluation import binary_losses, paired_interval
-from features import advantages, timed_history
-from train import LABELS, TEST_START, winner_metrics
-from ufc_data import IDENTITIES, name_key, read_snapshot, snapshot_hashes
+from features import advantages
+from train import HISTORICAL_PROTOCOL, LABELS, TEST_START, historical_examples, winner_metrics
+from ufc_data import IDENTITIES, name_key, snapshot_hashes
 
 
 SOURCE = "shortlikeafox/ultimate_ufc_dataset"
@@ -54,12 +54,14 @@ def compare(data, artifact, market):
     if not (data / IDENTITIES).is_file():
         raise FileNotFoundError(f"Missing {IDENTITIES}: run training with --fetch before benchmarking")
     payload = json.loads(artifact.read_text())
+    if payload.get("backtest", {}).get("winnerProcedure") != HISTORICAL_PROTOCOL:
+        raise ValueError("Model uses an older historical replay. Rebuild the model before benchmarking.")
     if payload.get("sourceHashes") != snapshot_hashes(data):
         raise ValueError("Model and historical benchmark use different source files. Rebuild the model.")
     quotes, rejected = read_market(market)
-    bouts, fighters, _ = read_snapshot(data)
-    examples, _ = timed_history(bouts, fighters)
     coefficients = {int(year): np.asarray(weights) for year, weights in payload["backtestWinners"].items()}
+    examples = ((bout, pair) for year in sorted(coefficients) for bout, pair in historical_examples(data, year)
+                if bout.day.year == year)
     labels, model, public = [], [], []
     dates = []
     for bout, pair in examples:

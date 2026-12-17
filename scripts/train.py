@@ -22,6 +22,17 @@ TRAIN_END = date(2024, 1, 1)
 TEST_START = date(2025, 1, 1)
 LABELS = ("decision", "ko", "submission")
 CLASS_INDEX = {key: i for i, (key, _, _) in enumerate(DIVISIONS)}
+HISTORICAL_PROTOCOL = "annual_prior_identity_no_profiles"
+
+
+def historical_examples(directory, year):
+    cutoff = date(year, 1, 1)
+    bouts, fighters, _ = read_snapshot(directory, historical_before=cutoff)
+    return timed_history([bout for bout in bouts if bout.day.year <= year], fighters)[0]
+
+
+def eligible_examples(examples):
+    return [(bout, pair) for bout, pair in examples if bout.division and bout.method in LABELS]
 
 
 def outcome(bout):
@@ -138,14 +149,17 @@ def method_model(train, rounds, *, regularization=.003, share=.75):
     return fitted, baseline
 
 
-def score_methods(examples, training, calibration, test, years, rounds):
+def score_methods(folds, rounds):
+    first = folds[min(folds)]
+    training = [(bout, pair) for bout, pair in first if bout.day < TRAIN_END]
+    calibration = [(bout, pair) for bout, pair in first if TRAIN_END <= bout.day < TEST_START]
     legacy_fit, legacy_base = method_model(training, rounds, regularization=.035, share=1)
     validation = [(bout, pair) for bout, pair in calibration if bout.scheduled == rounds]
     legacy = min((legacy_fit, legacy_base), key=lambda model: conditional_losses(model, validation).mean())
     scores = []
-    for year in years:
+    for year, examples in folds.items():
         previous = [(bout, pair) for bout, pair in examples if bout.day.year < year]
-        period = [(bout, pair) for bout, pair in test if bout.day.year == year and bout.scheduled == rounds]
+        period = [(bout, pair) for bout, pair in examples if bout.day.year == year and bout.scheduled == rounds]
         if period:
             model, prior = method_model(previous, rounds)
             scores.append((period, conditional_losses(model, period), conditional_losses(prior, period),
@@ -158,12 +172,12 @@ def train_snapshot(directory, output):
         raise FileNotFoundError(f"Missing {IDENTITIES}: run training with --fetch or supply the identity snapshot")
     bouts, fighters, coverage = read_snapshot(directory)
     examples, states = timed_history(bouts, fighters)
-    decisive = [(bout, pair) for bout, pair in examples if bout.division and bout.method in LABELS]
-    train = [(bout, pair) for bout, pair in decisive if bout.day < TRAIN_END]
-    calibration = [(bout, pair) for bout, pair in decisive if TRAIN_END <= bout.day < TEST_START]
-    test = [(bout, pair) for bout, pair in decisive if bout.day >= TEST_START]
-    backtest_winners = {year: annual_coefficients(decisive, year)
-                        for year in sorted({bout.day.year for bout, _ in test})}
+    decisive = eligible_examples(examples)
+    years = sorted({bout.day.year for bout, _ in decisive if bout.day >= TEST_START})
+    folds = {year: eligible_examples(historical_examples(directory, year)) for year in years}
+    test = [(bout, pair) for year, fold in folds.items() for bout, pair in fold
+            if bout.day.year == year]
+    backtest_winners = {year: annual_coefficients(fold, year) for year, fold in folds.items()}
     cutoff = bouts[-1].day
     snapshot = cutoff + timedelta(days=1)
     coefficients = refit_coefficients(decisive, snapshot)
@@ -173,8 +187,8 @@ def train_snapshot(directory, output):
                                   for inputs, (bout, _) in zip(test_inputs, test)]))
     prior_winners = {
         year: refit_coefficients(
-            decisive, date(year, 1, 1), regularization=.12, decay_days=None
-        ) for year in backtest_winners
+            fold, date(year, 1, 1), regularization=.12, decay_days=None
+        ) for year, fold in folds.items()
     }
     prior_predictions = expit([np.dot(inputs, prior_winners[bout.day.year])
                                for inputs, (bout, _) in zip(test_inputs, test)])
@@ -182,7 +196,7 @@ def train_snapshot(directory, output):
     metrics = {
         "testBouts": len(test), "testFrom": test[0][0].day.isoformat(),
         "testThrough": test[-1][0].day.isoformat(),
-        "winnerProcedure": "annual_refit",
+        "winnerProcedure": HISTORICAL_PROTOCOL,
         "winner": winner_metrics(labels, predictions),
         "previousWinnerFit": winner_metrics(labels, prior_predictions),
         "winnerFitLogLossDelta95PercentCI": paired_interval(
@@ -198,7 +212,7 @@ def train_snapshot(directory, output):
     joint_dates = []
     method = {}
     for rounds in (3, 5):
-        scores = score_methods(decisive, train, calibration, test, backtest_winners, rounds)
+        scores = score_methods(folds, rounds)
         selected = np.concatenate([score[1] for score in scores])
         division = np.concatenate([score[2] for score in scores])
         legacy = np.concatenate([score[3] for score in scores])
@@ -239,7 +253,7 @@ def train_snapshot(directory, output):
             "features": [round(value, 6) for value in state.vector(snapshot, state.division, athlete)],
         })
     payload = {
-        "version": 3,
+        "version": 4,
         "asOf": cutoff.isoformat(),
         "sourceCommit": SOURCE_COMMIT,
         "sourceHashes": snapshot_hashes(directory),

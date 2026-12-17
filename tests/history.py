@@ -1,19 +1,22 @@
 """Regression tests for identity joins and chronological feature generation."""
 
 import sys
+import csv
 import json
 import subprocess
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from features import advantages, timed_history
-from train import LABELS, annual_coefficients, method_probabilities
-from ufc_data import VERIFIED_IDENTITIES, read_snapshot
+from benchmark import compare
+from train import HISTORICAL_PROTOCOL, LABELS, annual_coefficients, historical_examples, method_probabilities
+from ufc_data import FILES, IDENTITIES, VERIFIED_IDENTITIES, read_snapshot
 
 
 def model_coefficients(examples, year):
@@ -49,8 +52,48 @@ def check_browser_parity(bouts):
         np.testing.assert_allclose(expected, conditional, atol=1e-12, rtol=0)
 
 
+def check_historical_inputs(data):
+    year = 2025
+    cutoff = date(year, 1, 1)
+    original = historical_examples(data, year)
+    assert all(vector[4:6] == [0, 0] for _, pair in original for vector in pair)
+
+    with TemporaryDirectory() as temp:
+        isolated = Path(temp)
+        for filename in FILES[:3]:
+            (isolated / filename).symlink_to((data / filename).resolve())
+        # Omit the complete modern profile file and physically remove links
+        # dated on or after this fold. Features must match the normal replay.
+        with (data / IDENTITIES).open(newline="", encoding="utf-8-sig") as src, (
+            isolated / IDENTITIES
+        ).open("w", newline="", encoding="utf-8") as dest:
+            reader = csv.DictReader(src)
+            writer = csv.DictWriter(dest, reader.fieldnames)
+            writer.writeheader()
+            writer.writerows(row for row in reader if
+                             datetime.strptime(row["event_date"], "%B %d, %Y").date() < cutoff)
+        assert original == historical_examples(isolated, year)
+
+        obsolete = isolated / "old-model.json"
+        obsolete.write_text('{"backtest":{"winnerProcedure":"annual_refit"}}')
+        try:
+            compare(data, obsolete, isolated / "unused")
+        except ValueError as exc:
+            assert "older historical replay" in str(exc)
+        else:
+            raise AssertionError("Benchmark accepted obsolete replay settings")
+
+    artifact = json.loads(Path("public/model.json").read_text())
+    assert artifact["backtest"]["winnerProcedure"] == HISTORICAL_PROTOCOL
+    np.testing.assert_allclose(
+        artifact["backtestWinners"][str(year)], model_coefficients(original, year),
+        atol=1e-12, rtol=0,
+    )
+
+
 def main():
-    bouts, fighters, report = read_snapshot(Path(".data/ufcstats"))
+    data = Path(".data/ufcstats")
+    bouts, fighters, report = read_snapshot(data)
     assert report["duplicateURLRows"] == 25
     assert report["classlessHistoryBouts"] >= 87
     assert len(bouts) == len({bout.id for bout in bouts})
@@ -88,6 +131,7 @@ def main():
     np.testing.assert_array_equal(model_coefficients(original, 2026), model_coefficients(later_examples, 2026))
     first, second = original[-1][1]
     np.testing.assert_array_equal(advantages(first, second), -np.asarray(advantages(second, first)))
+    check_historical_inputs(data)
     check_browser_parity(bouts)
     print("Passed identity, chronology, corner swap and Python/browser parity checks.")
 
