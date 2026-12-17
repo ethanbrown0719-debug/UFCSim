@@ -13,6 +13,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import log_loss, roc_auc_score
 from sklearn.preprocessing import StandardScaler
 
+from evaluation import binary_losses, paired_interval
 from features import INTERACTIONS, advantages, timed_history
 from ufc_data import DIVISIONS, IDENTITIES, SOURCE_COMMIT, fetch, read_snapshot, snapshot_hashes
 
@@ -184,12 +185,17 @@ def train_snapshot(directory, output):
         "winnerProcedure": "annual_refit",
         "winner": winner_metrics(labels, predictions),
         "previousWinnerFit": winner_metrics(labels, prior_predictions),
+        "winnerFitLogLossDelta95PercentCI": paired_interval(
+            [bout.day for bout, _ in test],
+            binary_losses(labels, predictions) - binary_losses(labels, prior_predictions),
+        ),
         "elo": winner_metrics(labels, elo),
         "coinFlip": {"logLoss": float(np.log(2)), "brier": .25},
         "methodRound": {},
     }
     joint_losses = []
     legacy_joint_losses = []
+    joint_dates = []
     method = {}
     for rounds in (3, 5):
         scores = score_methods(decisive, train, calibration, test, backtest_winners, rounds)
@@ -198,17 +204,23 @@ def train_snapshot(directory, output):
         legacy = np.concatenate([score[3] for score in scores])
         period = [row for score in scores for row in score[0]]
         p = expit([np.dot(advantages(*pair), backtest_winners[bout.day.year]) for bout, pair in period])
-        winner_losses = -np.log(np.where([bout.winner == 0 for bout, _ in period], p, 1 - p))
+        winner_losses = binary_losses([bout.winner == 0 for bout, _ in period], p)
+        days = [bout.day for bout, _ in period]
+        joint_dates.extend(days)
         joint_losses.extend(winner_losses + selected)
         legacy_joint_losses.extend(winner_losses + legacy)
         metrics["methodRound"][str(rounds)] = {
             "model": "blend", "testBouts": len(selected),
             "logLoss": float(selected.mean()), "divisionLogLoss": float(division.mean()),
             "previousLogLoss": float(legacy.mean()),
+            "logLossDelta95PercentCI": paired_interval(days, selected - legacy),
         }
         method[str(rounds)] = method_model(decisive, rounds)[0]
     metrics["jointLogLoss"] = float(np.mean(joint_losses))
     metrics["previousMethodJointLogLoss"] = float(np.mean(legacy_joint_losses))
+    metrics["methodJointLogLossDelta95PercentCI"] = paired_interval(
+        joint_dates, np.asarray(joint_losses) - legacy_joint_losses
+    )
 
     # Latest available snapshot defines the display roster. Historical scores above
     # were produced before updating either fighter with the scored bout.
