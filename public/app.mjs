@@ -91,6 +91,7 @@ function initialize(model) {
       )))
       const notes = []
       if (prediction.methodModel === "division") notes.push("Method and finish-round estimates use weight-class averages.")
+      if (prediction.methodModel === "blend") notes.push("Method and finish-round estimates combine the two fighters’ histories with weight-class averages.")
       if (selected.some(fighter => fighter.bouts < 3)) notes.push("At least one fighter has fewer than three modeled UFC bouts.")
       if (selected.some(fighter => !fighter.knownAge)) notes.push("The model uses a default age of 30 for fighters whose age is unavailable.")
       get("result-note").textContent = notes.join(" ")
